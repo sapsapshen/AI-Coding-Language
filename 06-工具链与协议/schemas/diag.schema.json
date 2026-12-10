@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sigil.dev/schemas/diag.schema.json",
+  "title": "Sigil Diagnostic Envelope (sigil.diag/1)",
+  "type": "object",
+  "required": ["schema", "id", "code", "severity", "phase", "message", "primary", "docs", "provenance"],
+  "properties": {
+    "schema": { "const": "sigil.diag/1" },
+    "id": { "type": "string", "pattern": "^D-[0-9a-f]{12}$" },
+    "code": { "type": "string", "pattern": "^[EW]-[A-Z]{3}-[0-9]{4}$" },
+    "severity": { "enum": ["error", "warning", "note"] },
+    "phase": {
+      "type": "string",
+      "enum": ["lex", "parse", "resolve", "check", "refine", "build", "patch", "policy", "runtime"]
+    },
+    "message": { "type": "string" },
+    "primary": { "$ref": "#/$defs/span" },
+    "labels": { "type": "array", "items": { "$ref": "#/$defs/label" } },
+    "expected": { "$ref": "#/$defs/valueInfo" },
+    "actual": { "$ref": "#/$defs/valueInfo" },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "fixes": { "type": "array", "items": { "$ref": "#/$defs/fix" } },
+    "related": { "type": "array", "items": { "$ref": "#/$defs/diagRef" } },
+    "merge_obligation": { "$ref": "#/$defs/mergeObligation" },
+    "docs": {
+      "type": "object",
+      "required": ["url", "anchor"],
+      "properties": {
+        "url": { "type": "string" },
+        "anchor": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "targets": { "type": "array", "items": { "type": "string" } },
+    "provenance": {
+      "type": "object",
+      "required": ["tool", "rule"],
+      "properties": {
+        "tool": { "type": "string" },
+        "rule": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "truncated": { "type": "boolean" },
+    "partial": { "type": "boolean" }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^b3:[a-z0-9]+$" },
+    "range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "span": {
+      "type": "object",
+      "required": ["file", "file_hash", "range", "snippet_hash"],
+      "properties": {
+        "file": { "type": "string" },
+        "file_hash": { "$ref": "#/$defs/hash" },
+        "range": { "$ref": "#/$defs/range" },
+        "snippet": { "type": "string" },
+        "snippet_hash": { "$ref": "#/$defs/hash" }
+      },
+      "additionalProperties": true
+    },
+    "label": {
+      "type": "object",
+      "required": ["file", "range", "message"],
+      "properties": {
+        "file": { "type": "string" },
+        "file_hash": { "$ref": "#/$defs/hash" },
+        "range": { "$ref": "#/$defs/range" },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "diagRef": {
+      "type": "object",
+      "required": ["id", "code"],
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "kind": { "enum": ["root-cause", "consequence", "related", "duplicate"] }
+      },
+      "additionalProperties": true
+    },
+    "valueInfo": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "type": "string" } },
+      "additionalProperties": true
+    },
+    "textEdit": {
+      "type": "object",
+      "required": ["file", "range", "expect_snippet_hash", "new_text"],
+      "properties": {
+        "file": { "type": "string" },
+        "range": { "$ref": "#/$defs/range" },
+        "expect_snippet_hash": { "$ref": "#/$defs/hash" },
+        "new_text": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "require": {
+      "type": "object",
+      "properties": {
+        "file": { "type": "string" },
+        "file_hash": { "$ref": "#/$defs/hash" },
+        "target": { "$ref": "#/$defs/hash" },
+        "snippet": { "$ref": "#/$defs/hash" },
+        "manifest": { "$ref": "#/$defs/hash" }
+      },
+      "additionalProperties": false
+    },
+    "fix": {
+      "type": "object",
+      "required": ["id", "title", "kind", "confidence", "safety", "requires"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "kind": { "enum": ["text", "spatch", "manifest"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "safety": { "enum": ["exact", "type-directed", "intent-dependent", "unsafe"] },
+        "requires": { "type": "array", "items": { "$ref": "#/$defs/require" } },
+        "edits": { "type": "array", "items": { "$ref": "#/$defs/textEdit" } },
+        "patch": { "type": "object", "additionalProperties": true },
+        "manifest_ops": { "type": "array", "items": { "type": "object" } },
+        "rationale": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "mergeObligation": {
+      "type": "object",
+      "required": ["binding", "base", "ours", "theirs"],
+      "properties": {
+        "binding": { "type": "string" },
+        "base": { "$ref": "#/$defs/hash" },
+        "ours": { "$ref": "#/$defs/hash" },
+        "theirs": { "$ref": "#/$defs/hash" },
+        "analysis": { "type": "object" },
+        "options": { "type": "array", "items": { "type": "string" } },
+        "suggested": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

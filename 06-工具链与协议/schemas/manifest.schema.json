@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sigil.dev/schemas/manifest.schema.json",
+  "title": "Sigil Agent Manifest (sigil.manifest/1)",
+  "type": "object",
+  "required": ["schema", "principal", "edition", "profile", "effects", "budgets", "sandbox", "trace"],
+  "properties": {
+    "schema": { "const": "sigil.manifest/1" },
+    "principal": {
+      "type": "object",
+      "required": ["id", "key"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^(agent|human|service|ci):" },
+        "key": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "edition": { "type": "string" },
+    "profile": { "enum": ["dev", "release", "replay", "sim"] },
+    "entry": { "type": "string" },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "kind", "claims"],
+        "properties": {
+          "name": { "type": "string" },
+          "kind": { "type": "string" },
+          "claims": { "type": "object" },
+          "reason": { "type": "string" },
+          "attenuates": { "type": "string", "pattern": "^b3:[a-z0-9]+$" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "effects": {
+      "type": "object",
+      "required": ["allowed", "default_handlers"],
+      "properties": {
+        "allowed": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "default_handlers": { "const": "host" }
+      },
+      "additionalProperties": false
+    },
+    "budgets": {
+      "type": "object",
+      "properties": {
+        "fuel": { "type": "integer", "minimum": 0 },
+        "net_calls": { "type": "integer", "minimum": 0 },
+        "llm_tokens": { "type": "integer", "minimum": 0 },
+        "disk_bytes": { "type": "integer", "minimum": 0 },
+        "wall_ms": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "file": { "type": "string" },
+        "require": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "sandbox": {
+      "type": "object",
+      "required": ["os", "network", "fs_namespace"],
+      "properties": {
+        "os": { "type": "string" },
+        "network": { "type": "string" },
+        "fs_namespace": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "trace": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["full", "hash-only", "off"] },
+        "redact": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "signatures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["principal", "sig"],
+        "properties": {
+          "principal": { "type": "string" },
+          "key": { "type": "string" },
+          "sig": { "type": "string" }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

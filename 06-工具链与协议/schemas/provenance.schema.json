@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sigil.dev/schemas/provenance.schema.json",
+  "title": "Sigil Provenance / Audit / Attestation Schemas",
+  "description": "sigil.prov/1（构建期来源事件）、sigil.audit/1（运行时审计事件）、sigil.attest/1（证明陈述）的联合 Schema",
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^b3:[a-z0-9]+$" },
+    "principal": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "key": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "provEvent": {
+      "type": "object",
+      "required": ["schema", "seq", "prev", "clock", "actor", "action", "subjects"],
+      "properties": {
+        "schema": { "const": "sigil.prov/1" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "prev": { "oneOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }] },
+        "clock": { "type": "integer", "minimum": 0 },
+        "ts": { "type": "string" },
+        "actor": { "$ref": "#/$defs/principal" },
+        "action": {
+          "type": "string",
+          "enum": [
+            "init", "create_def", "modify_def", "delete_def",
+            "rename_binding", "move_binding", "set_doc", "set_intent",
+            "check_run", "test_run", "verify_run", "build",
+            "patch_apply", "merge", "review", "policy_decision",
+            "attest", "cap_grant", "key_rotate", "key_revoke"
+          ]
+        },
+        "subjects": { "type": "object" },
+        "payload": { "type": "object" },
+        "sig": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "auditEvent": {
+      "type": "object",
+      "required": ["schema", "seq", "prev", "clock", "principal", "capability", "operation", "decision"],
+      "properties": {
+        "schema": { "const": "sigil.audit/1" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "prev": { "oneOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }] },
+        "clock": { "type": "integer", "minimum": 0 },
+        "principal": { "$ref": "#/$defs/principal" },
+        "capability": {
+          "type": "object",
+          "required": ["kind", "claims"],
+          "properties": {
+            "kind": { "type": "string" },
+            "claims": { "type": "object" },
+            "issuance": { "$ref": "#/$defs/hash" }
+          },
+          "additionalProperties": true
+        },
+        "operation": {
+          "type": "object",
+          "required": ["effect", "op", "args_hash"],
+          "properties": {
+            "effect": { "type": "string" },
+            "op": { "type": "string" },
+            "args_hash": { "$ref": "#/$defs/hash" },
+            "path_norm": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "decision": { "enum": ["allow", "deny"] },
+        "reason": { "type": "string" },
+        "code": { "type": "string" },
+        "budget_after": { "type": "object" },
+        "sig": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "attestation": {
+      "type": "object",
+      "required": ["schema", "subject", "build", "assurance", "policy", "evidence", "builder"],
+      "properties": {
+        "schema": { "const": "sigil.attest/1" },
+        "subject": {
+          "type": "object",
+          "required": ["package", "root", "artifacts"],
+          "properties": {
+            "package": { "type": "string" },
+            "root": { "$ref": "#/$defs/hash" },
+            "artifacts": { "type": "object", "additionalProperties": { "type": "string" } }
+          },
+          "additionalProperties": true
+        },
+        "build": {
+          "type": "object",
+          "required": ["input", "toolchain", "profile"],
+          "properties": {
+            "input": { "$ref": "#/$defs/hash" },
+            "toolchain": { "$ref": "#/$defs/hash" },
+            "profile": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "assurance": { "enum": ["partial", "tested", "verified", "proven"] },
+        "policy": {
+          "type": "object",
+          "required": ["file", "result"],
+          "properties": {
+            "file": { "$ref": "#/$defs/hash" },
+            "result": { "enum": ["pass", "fail"] },
+            "violations": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": true
+        },
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "tests": { "type": "array", "items": { "$ref": "#/$defs/hash" } },
+            "verify": { "type": "array", "items": { "$ref": "#/$defs/hash" } },
+            "audit_head": { "$ref": "#/$defs/hash" }
+          },
+          "additionalProperties": true
+        },
+        "builder": { "$ref": "#/$defs/principal" },
+        "signatures": { "type": "array", "items": { "type": "object" } }
+      },
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/provEvent" },
+    { "$ref": "#/$defs/auditEvent" },
+    { "$ref": "#/$defs/attestation" }
+  ]
+}

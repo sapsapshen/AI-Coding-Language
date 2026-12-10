@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sigil.dev/schemas/patch.schema.json",
+  "title": "Sigil Semantic Patch (sigil.patch/1)",
+  "type": "object",
+  "required": ["schema", "ops"],
+  "properties": {
+    "schema": { "const": "sigil.patch/1" },
+    "intent": { "$ref": "#/$defs/intent" },
+    "base": {
+      "type": "object",
+      "properties": { "root": { "$ref": "#/$defs/hash" } },
+      "additionalProperties": false
+    },
+    "defs": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/hash" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind", "value"],
+        "properties": {
+          "kind": { "const": "sir" },
+          "value": { "type": "object" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "docs": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/hash" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind", "value"],
+        "properties": {
+          "kind": { "const": "doc" },
+          "value": { "type": "object" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "ops": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/op" }
+    },
+    "evidence": { "type": "object", "additionalProperties": true },
+    "signatures": { "type": "array", "items": { "$ref": "#/$defs/signature" } },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^b3:[a-z0-9]+$" },
+    "binding": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$" },
+    "intent": {
+      "type": "object",
+      "required": ["summary"],
+      "properties": {
+        "summary": { "type": "string" },
+        "rationale": { "type": "string" },
+        "ticket": { "type": "string" },
+        "agent": { "type": "string" },
+        "model": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "prompt_hash": { "$ref": "#/$defs/hash" },
+            "seed": { "type": "integer" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "signature": {
+      "type": "object",
+      "required": ["principal", "sig"],
+      "properties": {
+        "principal": { "type": "string" },
+        "key": { "type": "string" },
+        "sig": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "op": {
+      "type": "object",
+      "required": ["op"],
+      "properties": { "op": { "type": "string", "enum": [
+        "add_def", "replace_def", "remove_def", "edit_node",
+        "rename_binding", "move_binding", "alias_binding", "unbind",
+        "set_docs", "set_intent"
+      ] } },
+      "oneOf": [
+        {
+          "properties": {
+            "op": { "const": "add_def" },
+            "binding": { "$ref": "#/$defs/binding" },
+            "with": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "binding", "with"]
+        },
+        {
+          "properties": {
+            "op": { "const": "replace_def" },
+            "binding": { "$ref": "#/$defs/binding" },
+            "expect": { "$ref": "#/$defs/hash" },
+            "with": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "binding", "expect", "with"]
+        },
+        {
+          "properties": {
+            "op": { "const": "remove_def" },
+            "binding": { "$ref": "#/$defs/binding" },
+            "expect": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "binding", "expect"]
+        },
+        {
+          "properties": {
+            "op": { "const": "edit_node" },
+            "target": { "$ref": "#/$defs/hash" },
+            "path": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+            "expect": { "$ref": "#/$defs/hash" },
+            "new": { "type": "object" }
+          },
+          "required": ["op", "target", "path", "expect", "new"]
+        },
+        {
+          "properties": {
+            "op": { "const": "rename_binding" },
+            "from": { "$ref": "#/$defs/binding" },
+            "to": { "$ref": "#/$defs/binding" },
+            "target": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "from", "to", "target"]
+        },
+        {
+          "properties": {
+            "op": { "const": "move_binding" },
+            "from_module": { "type": "string" },
+            "to_module": { "type": "string" },
+            "name": { "type": "string" },
+            "target": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "from_module", "to_module", "name", "target"]
+        },
+        {
+          "properties": {
+            "op": { "const": "alias_binding" },
+            "module": { "type": "string" },
+            "name": { "type": "string" },
+            "target": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "module", "name", "target"]
+        },
+        {
+          "properties": {
+            "op": { "const": "unbind" },
+            "module": { "type": "string" },
+            "name": { "type": "string" },
+            "target": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "module", "name", "target"]
+        },
+        {
+          "properties": {
+            "op": { "const": "set_docs" },
+            "target": { "$ref": "#/$defs/hash" },
+            "doc": { "$ref": "#/$defs/hash" }
+          },
+          "required": ["op", "target", "doc"]
+        },
+        {
+          "properties": {
+            "op": { "const": "set_intent" },
+            "target": { "$ref": "#/$defs/hash" },
+            "intent": { "$ref": "#/$defs/intent" }
+          },
+          "required": ["op", "target", "intent"]
+        }
+      ]
+    }
+  },
+  "additionalProperties": true
+}
