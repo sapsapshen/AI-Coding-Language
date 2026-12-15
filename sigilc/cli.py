@@ -62,7 +62,7 @@ EXPLAIN_DB: dict[str, dict[str, Any]] = {
     "E-TST-1701": {"title": "测试断言失败", "summary": "assert/assert_eq 失败。", "fix_patterns": ["修正实现或期望值"]},
     "E-TST-1702": {"title": "属性测试反例", "summary": "属性测试发现反例（含种子与最小输入）。", "fix_patterns": ["修复实现", "收窄属性前提"]},
     "E-RUN-1603": {"title": "契约运行时监控失败", "summary": "requires/ensures 或细化类型谓词在运行时为假。", "fix_patterns": ["修正实现或契约"]},
-    "E-EFF-0502": {"title": "效果未被处理", "summary": "MVP 没有宿主效果处理器；执行外部效果会失败。", "fix_patterns": ["使用纯函数子集", "等待 P3 运行时/处理器"]},
+    "E-EFF-0502": {"title": "效果未被处理", "summary": "效果操作没有被 handle 子句或宿主处理器接住。", "fix_patterns": ["用 handle 提供 mock/恢复", "等待 P3 宿主效果"]},
     "E-PAR-0201": {"title": "语法/特性不支持", "summary": "解析失败或该构造不在 MVP 范围内。", "fix_patterns": ["检查语法", "查看 IMPLEMENTATION-NOTES.md 的支持矩阵"]},
     "E-NAM-0301": {"title": "名称未解析", "summary": "引用了未定义的名称/类型/模块。", "fix_patterns": ["修正拼写", "导入定义"]},
     "E-LIN-0703": {"title": "丢弃线性值", "summary": "线性值不能作为临时值被丢弃。", "fix_patterns": ["显式消费或返回"]},
@@ -279,6 +279,10 @@ def typestr(te: Optional[ast.TypeExpr]) -> str:
         return typestr(te.base)
     if isinstance(te, ast.TyTuple):
         return "(" + ", ".join(typestr(x) for x in te.items) + ")"
+    if isinstance(te, ast.TySession):
+        return "session"
+    if isinstance(te, ast.TyDual):
+        return "dual " + "::".join(te.path)
     return "?"
 
 

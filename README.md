@@ -8,16 +8,17 @@
 设计文档仍以“可实施”为目标；本轮已把 P1 的核心子集真正实现并跑通：
 
 - 实现：词法 / 递归下降解析（AST）/ 名称解析 / 类型检查 / 效果行 / copy-affine-linear / 简化借用 / 能力门控 / 细化与契约运行时监控；
+- 运行时：效果处理器（直接式）、标准库桩（编码/解码、`test_env`、`restrict`）、List/Str/Bytes 方法、本地会话类型与结构化并发（scope/spawn/await/通道）；
 - 诊断：`sigil.diag/1` JSON（已用官方 Schema 校验）、稳定错误码、机器可应用修复（`sigil fix`，带前置哈希与原子写回）；
-- 执行：参考解释器；示例 01 的 4 个单元测试 + 属性测试全部通过，示例 06 的 `main()` 可运行；
+- 执行：参考解释器；示例 01–04 的测试全部通过，示例 06 的 `main()` 返回 12；`sigil test 05-示例` 一次跑通 9 个测试；
 - CLI：`check / build / run / test / fix / explain / version`；确定性构建工件；
-- 测试：`python -m unittest discover -s tests -t . -v`，57 项全绿（Windows 11，Python 3.12）。
+- 测试：`python -m unittest discover -s tests -t . -v`，69 项全绿（Windows 11，Python 3.12）。
 
 ```bash
-python sigil.py check  05-示例/01-可验证的账户操作.sig
-python sigil.py test   05-示例/01-可验证的账户操作.sig
+python sigil.py check  05-示例                           # 5 个模块
+python sigil.py test   05-示例 --cases=20                # 9 passed
 python sigil.py run    05-示例/06-MVP-可运行程序.sig      # => 12
-python sigil.py build  05-示例/01-可验证的账户操作.sig    # 确定性工件
+python sigil.py build  05-示例                           # 确定性工件
 python sigil.py fix    tests/fixtures/bad_effect.sig      # dry-run；加 --apply 写回
 ```
 
@@ -120,7 +121,9 @@ AI-Coding-Language/
 ├── BUILD.md                         ← 构建/运行/验收说明
 ├── IMPLEMENTATION-NOTES.md          ← 实现范围、决策与未实现项
 └── docs/
-    └── 项目说明.md                  ← 项目叙事 / 对比 / 机制图（GitHub Mermaid）
+    ├── 项目说明.md                  ← 项目叙事 / 对比 / 机制图（GitHub Mermaid）
+    ├── 公众号文章-AI-Coding-Language.md
+    └── 封面-公众号.png / 封面-公众号-小图.png
 ```
 
 ## 按角色阅读
@@ -135,7 +138,7 @@ AI-Coding-Language/
 ## 设计状态与下一步
 
 - **本轮**：完成 v0.1 设计包（本仓库）。所有文档相互引用，错误码/协议/Schema 已统一。
-- **下一步（见 [路线图](07-权衡-风险-路线图.md) §4）**：P0 用 Lean 4 机械化核心演算并冻结规范；P1 实现 `sigilc` MVP（解析/检查/格式/诊断/补丁/确定性构建）；P2 引入细化与 SMT；P3 会话与运行时；P4 试点与硬化。
+- **下一步（见 [路线图](07-权衡-风险-路线图.md) §4）**：P0 用 Lean 4 机械化核心演算并冻结规范；P1 实现 `sigilc` MVP（解析/检查/格式/诊断/补丁/确定性构建）；P2 引入细化与 SMT、宿主效果；P3 远程会话/多 Agent 宿主；P4 试点与硬化。
 - **证伪条件**：若试点中"诊断→修复"成功率与 token 效率不能优于基线，本设计需要回炉（[07](07-权衡-风险-路线图.md) §6）。
 
 ## 非目标

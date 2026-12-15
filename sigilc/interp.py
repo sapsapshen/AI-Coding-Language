@@ -1,8 +1,8 @@
 """Reference interpreter for the Sigil MVP.
 
-Executes top-level functions, tests and properties. Effects have no host
-handlers in the MVP: performing one yields a clear runtime error
-(``E-EFF-0502``) instead of silently doing I/O.
+Executes top-level functions, tests and properties. Effect operations are
+handled by direct-style `handle` clauses or mocks; host effect execution
+(fs/net/llm) is not implemented and yields ``E-EFF-0502``.
 
 Contracts and refinement predicates are enforced as runtime monitors
 (verify=monitor profile). SMT discharge is P2 and not implemented.
@@ -10,7 +10,11 @@ Contracts and refinement predicates are enforced as runtime monitors
 
 from __future__ import annotations
 
+import base64
+import json
+import queue
 import random
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -65,6 +69,156 @@ class RefV:
 @dataclass
 class TupleV:
     items: list[Any]
+
+
+@dataclass
+class CapV:
+    kind: str
+    claims: Any = None
+
+
+@dataclass
+class DynV:
+    value: Any = None
+
+
+@dataclass
+class CallableV:
+    fn: Any
+    name: str = "callable"
+
+
+class CloseMsg:
+    pass
+
+
+@dataclass
+class ChoiceMsg:
+    label: str
+    payload: list[Any]
+
+
+class ChannelV:
+    def __init__(self, inbox, outbox):
+        self.inbox = inbox
+        self.outbox = outbox
+        self.closed = False
+
+    def __repr__(self) -> str:
+        return "<channel>"
+
+
+class TaskV:
+    def __init__(self, target, args, span):
+        self.span = span
+        self.result = UNIT
+        self.error: Optional[BaseException] = None
+        self.joined = False
+        self.cancelled = False
+        self.thread = threading.Thread(target=self._run, args=(target, args), daemon=True)
+        self.thread.start()
+
+    def _run(self, target, args):
+        try:
+            self.result = target(*args)
+        except BaseException as exc:  # keep task failures structured
+            self.error = exc
+
+    def join(self):
+        self.thread.join()
+        self.joined = True
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+@dataclass
+class HandlerFrame:
+    clauses: dict
+    return_name: str
+    return_body: ast.Expr
+    env: "Env"
+
+
+class HandleExit(Exception):
+    def __init__(self, frame: HandlerFrame, value: Any) -> None:
+        self.frame = frame
+        self.value = value
+
+
+@dataclass
+class CapV:
+    kind: str
+    claims: Any = None
+
+
+@dataclass
+class DynV:
+    value: Any = None
+
+
+@dataclass
+class CallableV:
+    fn: Any
+    name: str = "callable"
+
+
+class CloseMsg:
+    pass
+
+
+@dataclass
+class ChoiceMsg:
+    label: str
+    payload: list[Any]
+
+
+class ChannelV:
+    def __init__(self, inbox, outbox):
+        self.inbox = inbox
+        self.outbox = outbox
+        self.closed = False
+
+    def __repr__(self) -> str:
+        return "<channel>"
+
+
+class TaskV:
+    def __init__(self, target, args, span):
+        self.span = span
+        self.result = UNIT
+        self.error: Optional[BaseException] = None
+        self.joined = False
+        self.cancelled = False
+        self.thread = threading.Thread(target=self._run, args=(target, args), daemon=True)
+        self.thread.start()
+
+    def _run(self, target, args):
+        try:
+            self.result = target(*args)
+        except BaseException as exc:  # keep task failures structured
+            self.error = exc
+
+    def join(self):
+        self.thread.join()
+        self.joined = True
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+@dataclass
+class HandlerFrame:
+    clauses: dict
+    return_name: str
+    return_body: ast.Expr
+    env: "Env"
+
+
+class HandleExit(Exception):
+    def __init__(self, frame: HandlerFrame, value: Any) -> None:
+        self.frame = frame
+        self.value = value
 
 
 @dataclass
@@ -135,6 +289,8 @@ class TestOutcome:
 
 def value_eq(a: Any, b: Any) -> bool:
     if a is UNIT or b is UNIT:
+        return a is b
+    if isinstance(a, (TaskV, ChannelV, CapV, DynV, CallableV)) or isinstance(b, (TaskV, ChannelV, CapV, DynV, CallableV)):
         return a is b
     if isinstance(a, bool) or isinstance(b, bool):
         return a is b
@@ -209,6 +365,16 @@ def repr_value(v: Any, depth: int = 0) -> str:
         return "[" + ", ".join(repr_value(x, depth + 1) for x in v) + "]"
     if isinstance(v, RefV):
         return f"&{'mut ' if v.mutable else ''}{repr_value(v.target.value, depth + 1)}"
+    if isinstance(v, TaskV):
+        return "<task>"
+    if isinstance(v, ChannelV):
+        return "<channel>"
+    if isinstance(v, CapV):
+        return f"<cap {v.kind}>"
+    if isinstance(v, DynV):
+        return "<dyn>"
+    if isinstance(v, CallableV):
+        return f"<fn {v.name}>"
     return repr(v)
 
 
@@ -217,6 +383,10 @@ class Interpreter:
         self.report = report
         self.g = report.g
         self.old_stack: list[dict[str, Any]] = []
+        self.handlers: list[HandlerFrame] = []
+        self.task_scopes: list[list[TaskV]] = []
+        self.handlers: list[HandlerFrame] = []
+        self.task_scopes: list[list[TaskV]] = []
         self.module_by_name: dict[str, ast.Module] = {m.name: m for m in report.modules}
         self.module_of_fn: dict[str, ast.Module] = {}
         for m in report.modules:
@@ -564,6 +734,22 @@ class Interpreter:
             return TupleV([self.eval_expr(x, env) for x in expr.items])
         if isinstance(expr, ast.ECall):
             return self.eval_call(expr, env)
+        if isinstance(expr, ast.EScope):
+            return self.eval_scope(expr, env)
+        if isinstance(expr, ast.ESpawn):
+            return self.eval_spawn(expr, env)
+        if isinstance(expr, ast.EAwait):
+            task = self.eval_expr(expr.expr, env)
+            if not isinstance(task, TaskV):
+                raise RuntimeFault("E-TYP-0401", "await 需要 Task", expr.span)
+            return task.join()
+        if isinstance(expr, ast.ECancel):
+            task = self.eval_expr(expr.expr, env)
+            if isinstance(task, TaskV):
+                task.cancelled = True
+            return UNIT
+        if isinstance(expr, ast.EHandle):
+            return self.eval_handle(expr, env)
         if isinstance(expr, ast.EHole):
             raise RuntimeFault("E-TYP-0450", "运行时遇到未填充空洞", expr.span)
         raise RuntimeFault("E-INT-9900", f"未实现的表达式 {type(expr).__name__}", expr.span)
@@ -683,6 +869,8 @@ class Interpreter:
         if isinstance(pat, ast.PName):
             if ci is not None:
                 return isinstance(value, VariantV) and value.type_name == ci.owner and value.ctor == ci.name
+            if isinstance(value, VariantV) and len(pat.path) == 1 and value.ctor == pat.path[0]:
+                return True
             if len(pat.path) == 1:
                 env.define(pat.path[0], value, mutable=False)
                 return True
@@ -691,6 +879,15 @@ class Interpreter:
             if ci is None:
                 ci = self.g.ctors.get("::".join(pat.path)) or self.g.ctors.get(pat.path[-1])
             if ci is None:
+                if isinstance(value, VariantV) and value.ctor == pat.path[-1]:
+                    if pat.args is None:
+                        return value.payload is None
+                    if not isinstance(value.payload, list) or len(value.payload) != len(pat.args):
+                        return False
+                    for sub, item in zip(pat.args, value.payload):
+                        if not self.match_pattern(sub, item, env):
+                            return False
+                    return True
                 return False
             if not isinstance(value, VariantV) or value.type_name != ci.owner or value.ctor != ci.name:
                 return False
@@ -732,14 +929,25 @@ class Interpreter:
 
     def eval_call(self, expr: ast.ECall, env: Env) -> Any:
         callee = expr.callee
+        if isinstance(callee, ast.EVar) and len(callee.path) == 1 and callee.path[0] in {
+            "chan_pair", "connect", "send", "recv", "choose", "offer", "close"
+        }:
+            return self.eval_session_builtin(callee.path[0], expr, env)
         if isinstance(callee, ast.EField) and isinstance(callee.base, ast.EVar):
             eff_name = callee.base.path[-1]
             if eff_name in self.g.effects:
+                args = [self.eval_expr(a, env) for a in expr.args]
+                found, value = self.dispatch_effect(eff_name, callee.name, args, callee.span)
+                if found:
+                    return value
                 raise RuntimeFault(
                     "E-EFF-0502",
-                    f"MVP 没有宿主效果处理器：{eff_name}.{callee.name}（清单/宿主处理计划于 P3）",
+                    f"没有处理器处理 {eff_name}.{callee.name}",
                     callee.span,
                 )
+        # Dyn::null()
+        if isinstance(callee, ast.EVar) and len(callee.path) >= 2 and callee.path[-2] == "Dyn" and callee.path[-1] == "null":
+            return DynV(None)
         if isinstance(callee, ast.EVar) and callee.path == ["old"]:
             if not self.old_stack:
                 raise RuntimeFault("E-VER-1102", "old(...) 只能出现在 ensures 子句中", expr.span)
@@ -758,10 +966,15 @@ class Interpreter:
             if len(path) >= 2 and path[-2] in self.g.effects:
                 raise RuntimeFault(
                     "E-EFF-0502",
-                    f"MVP 没有宿主效果处理器：{path[-2]}.{path[-1]}（清单/宿主处理计划于 P3）",
+                    f"没有处理器处理 {path[-2]}.{path[-1]}（宿主效果计划于 P3）",
                     callee.span,
                 )
             name = path[-1]
+            if len(path) == 1:
+                cell = env.lookup(name)
+                if cell is not None and isinstance(cell.value, CallableV):
+                    args = [self.eval_expr(a, env) for a in expr.args]
+                    return cell.value.fn(*args)
             if name in ("Ok", "Err", "Some"):
                 owner = "Result" if name in ("Ok", "Err") else "Option"
                 arg = self.eval_expr(expr.args[0], env) if expr.args else UNIT
@@ -780,7 +993,225 @@ class Interpreter:
                 args = [self.eval_expr(a, env) for a in expr.args]
                 return self.call_function(fn, args, expr.span)
             raise RuntimeFault("E-NAM-0301", f"未定义函数 {name}", callee.span)
+        if isinstance(callee, ast.EField):
+            return self.eval_method(expr, env)
         raise RuntimeFault("E-NAM-0301", "不支持的调用形式", expr.span)
+
+    def eval_scope(self, expr: ast.EScope, env: Env) -> Any:
+        tasks: list[TaskV] = []
+        error: Optional[BaseException] = None
+        self.task_scopes.append(tasks)
+        try:
+            self.exec_block(expr.block, env)
+        except BaseException as exc:
+            error = exc
+        finally:
+            self.task_scopes.pop()
+        for task in tasks:
+            try:
+                task.join()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
+        return UNIT
+
+    def eval_spawn(self, expr: ast.ESpawn, env: Env) -> Any:
+        call = expr.expr
+        if not isinstance(call, ast.ECall) or not isinstance(call.callee, ast.EVar):
+            raise RuntimeFault("E-PAR-0201", "MVP spawn 仅支持直接调用函数", expr.span)
+        name = call.callee.path[-1]
+        fn = self.g.fns.get(name)
+        if fn is None or fn.is_builtin or fn.decl is None:
+            raise RuntimeFault("E-NAM-0301", f"spawn 目标不是可执行函数 {name}", expr.span)
+        args = [self.eval_expr(a, env) for a in call.args]
+        child = Interpreter(self.report)
+        task = TaskV(lambda: child.call_function(fn, args, call.span), [], expr.span)
+        if self.task_scopes:
+            self.task_scopes[-1].append(task)
+        return task
+
+    def eval_session_builtin(self, name: str, expr: ast.ECall, env: Env) -> Any:
+        if name == "chan_pair":
+            q1 = queue.Queue()
+            q2 = queue.Queue()
+            a = ChannelV(q2, q1)
+            b = ChannelV(q1, q2)
+            return TupleV([a, b])
+        if name == "connect":
+            raise RuntimeFault("E-EFF-0502", "MVP 未实现跨宿主 rpc.connect", expr.span)
+        if not expr.args:
+            raise RuntimeFault("E-TYP-0401", f"{name} 需要通道", expr.span)
+        ch = self.eval_expr(expr.args[0], env)
+        if not isinstance(ch, ChannelV):
+            raise RuntimeFault("E-TYP-0401", f"{name} 需要通道值", expr.args[0].span)
+        if name == "send":
+            if len(expr.args) != 2:
+                raise RuntimeFault("E-TYP-0401", "send 需要通道和值", expr.span)
+            value = self.eval_expr(expr.args[1], env)
+            ch.outbox.put(value)
+            return UNIT
+        if name == "recv":
+            value = ch.inbox.get()
+            if isinstance(value, CloseMsg):
+                raise RuntimeFault("E-RUN-1607", "会话意外关闭", expr.span)
+            return value
+        if name == "choose":
+            if len(expr.args) != 2:
+                raise RuntimeFault("E-TYP-0401", "choose 需要通道和标签", expr.span)
+            label_expr = expr.args[1]
+            if isinstance(label_expr, ast.EVar) and len(label_expr.path) == 1:
+                label, payload = label_expr.path[0], []
+            elif isinstance(label_expr, ast.ECall) and isinstance(label_expr.callee, ast.EVar):
+                label = label_expr.callee.path[-1]
+                payload = [self.eval_expr(a, env) for a in label_expr.args]
+            else:
+                raise RuntimeFault("E-PAR-0201", "choose 标签非法", label_expr.span)
+            ch.outbox.put(ChoiceMsg(label, payload))
+            return UNIT
+        if name == "offer":
+            value = ch.inbox.get()
+            if isinstance(value, CloseMsg):
+                raise RuntimeFault("E-RUN-1607", "会话意外关闭", expr.span)
+            if not isinstance(value, ChoiceMsg):
+                raise RuntimeFault("E-RUN-1607", "offer 收到非协议消息", expr.span)
+            return VariantV("SessionChoice", value.label, value.payload if value.payload else None)
+        if name == "close":
+            ch.outbox.put(CloseMsg())
+            ch.closed = True
+            return UNIT
+        raise RuntimeFault("E-INT-9900", f"未知会话内建 {name}", expr.span)
+
+    def eval_handle(self, expr: ast.EHandle, env: Env) -> Any:
+        clauses: dict[tuple[str, str], ast.HandleClause] = {}
+        for cl in expr.clauses:
+            if len(cl.path) >= 2:
+                clauses[(cl.path[-2], cl.path[-1])] = cl
+        frame = HandlerFrame(clauses, expr.return_name, expr.return_body, env)
+        self.handlers.append(frame)
+        try:
+            try:
+                body_value = self.eval_expr(expr.body, env)
+            except HandleExit as exc:
+                if exc.frame is frame:
+                    return exc.value
+                raise
+        finally:
+            self.handlers.pop()
+        h_env = Env(frame.env)
+        h_env.push()
+        h_env.define(expr.return_name, body_value, mutable=False)
+        try:
+            return self.eval_expr(expr.return_body, h_env)
+        finally:
+            h_env.pop()
+
+    def dispatch_effect(self, eff_name: str, op_name: str, args: list[Any], span: Span):
+        for idx in range(len(self.handlers) - 1, -1, -1):
+            frame = self.handlers[idx]
+            clause = frame.clauses.get((eff_name, op_name))
+            if clause is None:
+                continue
+            env = Env(frame.env)
+            env.push()
+            if not clause.params or clause.params[-1] != "resume":
+                raise RuntimeFault("E-EFF-0503", "处理器子句缺少 resume 参数", span)
+            op_params = clause.params[:-1]
+            if len(op_params) != len(args):
+                raise RuntimeFault(
+                    "E-EFF-0503",
+                    f"处理器子句 {eff_name}.{op_name} 参数数量不匹配",
+                    span,
+                )
+            for name, value in zip(op_params, args):
+                env.define(name, value, mutable=False)
+            state = {"used": 0, "value": UNIT}
+
+            def resume(value: Any):
+                if state["used"] >= 1:
+                    raise RuntimeFault("E-EFF-0504", "resume 只能使用一次", span)
+                state["used"] += 1
+                state["value"] = value
+                return value
+
+            env.define("resume", CallableV(resume, "resume"), mutable=False)
+            saved = self.handlers
+            self.handlers = saved[:idx]
+            try:
+                clause_value = self.eval_expr(clause.body, env)
+            finally:
+                self.handlers = saved
+                env.pop()
+            if state["used"]:
+                return True, state["value"]
+            raise HandleExit(frame, clause_value)
+        return False, UNIT
+
+    def eval_method(self, expr: ast.ECall, env: Env) -> Any:
+        assert isinstance(expr.callee, ast.EField)
+        callee = expr.callee
+        base = self.eval_expr(callee.base, env)
+        name = callee.name
+        if isinstance(base, list):
+            if name == "len":
+                return len(base)
+            if name == "get":
+                if not expr.args:
+                    raise RuntimeFault("E-TYP-0401", "List.get 需要索引", expr.span)
+                idx = self.eval_expr(expr.args[0], env)
+                if 0 <= idx < len(base):
+                    return VariantV("Option", "Some", [base[idx]])
+                return VariantV("Option", "None", None)
+            raise RuntimeFault("E-NAM-0301", f"List 没有方法 {name}", expr.span)
+        if isinstance(base, (str, bytes)):
+            if name == "len":
+                return len(base)
+            if isinstance(base, str) and name == "trim":
+                return base.strip()
+            if isinstance(base, str) and name == "lower":
+                return base.lower()
+            raise RuntimeFault("E-NAM-0301", f"值没有方法 {name}", expr.span)
+        raise RuntimeFault("E-NAM-0301", f"值不支持方法 {name}", expr.span)
+
+    def to_plain(self, v: Any) -> Any:
+        if isinstance(v, RecordV):
+            return {k: self.to_plain(x) for k, x in v.fields.items()}
+        if isinstance(v, VariantV):
+            return {"__ctor": v.ctor, "__type": v.type_name, "payload": self.to_plain(v.payload)}
+        if isinstance(v, TupleV):
+            return [self.to_plain(x) for x in v.items]
+        if isinstance(v, list):
+            return [self.to_plain(x) for x in v]
+        if isinstance(v, dict):
+            return {k: self.to_plain(x) for k, x in v.items()}
+        if isinstance(v, bytes):
+            return {"__bytes": base64.b64encode(v).decode("ascii")}
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            return v
+        if v is UNIT:
+            return None
+        if isinstance(v, CapV):
+            return {"__cap": v.kind}
+        if isinstance(v, DynV):
+            return v.value
+        return repr(v)
+
+    def from_plain(self, obj: Any) -> Any:
+        if isinstance(obj, dict):
+            if "__bytes" in obj:
+                return base64.b64decode(obj["__bytes"])
+            if "__ctor" in obj:
+                payload = obj.get("payload")
+                if isinstance(payload, list):
+                    payload = [self.from_plain(x) for x in payload]
+                elif isinstance(payload, dict):
+                    payload = {k: self.from_plain(x) for k, x in payload.items()}
+                return VariantV(obj.get("__type", "Dyn"), obj["__ctor"], payload)
+            return RecordV("DynRecord", {k: self.from_plain(x) for k, x in obj.items()})
+        if isinstance(obj, list):
+            return [self.from_plain(x) for x in obj]
+        return obj
 
     def call_builtin(self, name: str, expr: ast.ECall, env: Env) -> Any:
         if name == "assert_eq":
@@ -801,6 +1232,41 @@ class Interpreter:
             if isinstance(v, (str, bytes, list)):
                 return len(v)
             raise RuntimeFault("E-TYP-0401", "len 需要 Str/Bytes/List", expr.span)
+        if name == "test_env":
+            return RecordV("Env", {
+                "fs": CapV("Fs"),
+                "llm": CapV("Llm"),
+                "net": CapV("Net"),
+                "log": CapV("Log"),
+            })
+        if name == "restrict":
+            if len(expr.args) < 2:
+                raise RuntimeFault("E-TYP-0401", "restrict 需要 2 个参数", expr.span)
+            cap = self.eval_expr(expr.args[0], env)
+            claims = self.eval_expr(expr.args[1], env)
+            if isinstance(cap, CapV):
+                return VariantV("Result", "Ok", [CapV(cap.kind, claims)])
+            return VariantV("Result", "Err", [VariantV("CapErr", "Denied", None)])
+        if name == "schema_hash":
+            return "b3:" + digest_text("schema")[3:][:16]
+        if name == "encode":
+            value = self.eval_expr(expr.args[0], env) if expr.args else UNIT
+            return json.dumps(self.to_plain(value), ensure_ascii=False, sort_keys=True).encode("utf-8")
+        if name == "decode":
+            raw = self.eval_expr(expr.args[0], env) if expr.args else b""
+            try:
+                obj = json.loads(bytes(raw).decode("utf-8"))
+                return VariantV("Result", "Ok", [self.from_plain(obj)])
+            except Exception:
+                return VariantV("Result", "Err", [VariantV("DecodeErr", "Bad", None)])
+        if name == "decode_dyn":
+            value = self.eval_expr(expr.args[0], env) if expr.args else DynV(None)
+            if isinstance(value, DynV) and value.value is None:
+                return VariantV("Result", "Err", [VariantV("DecodeErr", "Bad", None)])
+            try:
+                return VariantV("Result", "Ok", [self.from_plain(value.value)])
+            except Exception:
+                return VariantV("Result", "Err", [VariantV("DecodeErr", "Bad", None)])
         raise RuntimeFault("E-INT-9900", f"未知内建函数 {name}", expr.span)
 
     # ------------------------------------------------------------ functions

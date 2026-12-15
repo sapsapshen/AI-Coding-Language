@@ -38,9 +38,9 @@ python -m sigilc check 05-示例/01-可验证的账户操作.sig
 python sigil.py check "05-示例/01-可验证的账户操作.sig"
 # 期望：ok: 0 error(s), 0 warning(s), 1 module(s)；退出码 0
 
-# 2) 运行单元测试 + 属性测试（4 个 test + 1 个 property）
-python sigil.py test "05-示例/01-可验证的账户操作.sig" --cases=20
-# 期望：5 passed, 0 failed；退出码 0
+# 2) 运行全部示例测试（4 个 test + 1 个 property + 02/03/04 测试）
+python sigil.py test 05-示例 --cases=20
+# 期望：9 passed, 0 failed；退出码 0
 
 # 3) 运行可执行示例 main()
 python sigil.py run "05-示例/06-MVP-可运行程序.sig"
@@ -70,7 +70,7 @@ python -m unittest discover -s tests -t . -v
 
 ## 4 当前测试基线
 
-- **57 个测试全部通过**（`unittest`；Windows 11 / Python 3.12.10）
+- **69 个测试全部通过**（`unittest`；Windows 11 / Python 3.12.10）
 - 覆盖：
   - 词法（关键字、转义、raw string、数字、未闭合字符串）
   - 解析（示例 01、效果声明、变体/记录模式、可选分号、解析错误）
@@ -93,13 +93,17 @@ python -m unittest discover -s tests -t . -v
 | 契约 `requires/ensures`（含 `old`/`result`/`is`/`implies`） | ✅ 运行时监控（**无 SMT**，P2） |
 | `test` / `property`（确定性种子、简单生成器） | ✅ |
 | 参考解释器 / `run` | ✅（无参数 `main()`；返回 I64/Unit） |
+| 标准库运行时桩（test_env/编码/方法） | ✅ |
+| 示例 01–04 测试 / 示例 06 `main` | ✅（9 个测试通过；`run` 返回 12） |
 | `check/test/build/fix/explain/version` | ✅ |
 | 确定性构建工件（签名/哈希元数据） | ✅（内容寻址元数据工件；非原生机器码） |
 | `sigil.diag/1` + 官方 Schema 校验 | ✅ |
 | 宿主效果执行（fs/net/llm…） | ❌ 运行时报 `E-EFF-0502`（P3） |
-| 效果处理器 `handle` | ❌ 解析期报 `E-PAR-0201`（P2） |
-| 会话类型 / 多 Agent 运行时 | ❌ P3 |
-| 接口 / impl / 泛型实例化 / 方法调用 | ❌ P2/P3（泛型仅保留语法与元数检查） |
+| 效果处理器 `handle` | ✅ 直接式处理器（resume 一次；非局部续延变换受限） |
+| 会话类型 / 本地结构化并发 | ✅ send/recv/choose/close 状态推进；offer 分支状态降级为 unknown |
+| 跨宿主 rpc / 多 Agent 宿主 | ❌ P3 |
+| 自定义接口 / impl / 方法派发 | ❌ P2/P3（内置 List/Str/Bytes 方法可用） |
+| 泛型实例化 | ❌ 仅保留语法与元数检查 |
 | SMT / 证明义务 / 保证等级 | ❌ P2 |
 | spatch / 内容寻址存储 / fmt / LSP / MCP | ❌ 后续（本轮为 P1 核心子集） |
 
@@ -108,7 +112,7 @@ python -m unittest discover -s tests -t . -v
 ```
 sigilc/              编译器（lexer/parser/ast/checker/typesys/stdlib/interp/diagnostics/cli）
 tests/               unittest 测试与 fixtures（正例/反例）
-05-示例/01...sig     库 + 测试示例（可 check/test/build）
+05-示例/01–04...sig  库 + 测试示例（可 check/test/build；共 9 个测试）
 05-示例/06...sig     MVP 可执行示例（可 run）
 sigil.py / sigil.cmd / sigil
 .sigil/              build 工件与 fix 备份（自动生成，已 gitignore）

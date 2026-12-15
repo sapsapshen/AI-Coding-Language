@@ -43,7 +43,15 @@ public type WorkerProto = session {
   recv Report;
   choose {
     Done: end,
-    More(Task): recv Report; WorkerProto
+    More(Task): recv Report; AfterFirst
+  }
+}
+
+/// More 之后的循环状态：继续选择，而不是重新开始整个协议。
+public type AfterFirst = session {
+  choose {
+    Done: end,
+    More(Task): recv Report; AfterFirst
   }
 }
 ```
@@ -62,7 +70,17 @@ fn serve(ch: Chan<dual WorkerProto>) -> Unit {
     Done => close(ch),
     More(t2) => {
       send(ch, work(t2));
-      serve(ch)            // 状态推进回 dual WorkerProto，可递归
+      serve_after(ch)      // 状态推进到 dual AfterFirst
+    }
+  }
+}
+
+fn serve_after(ch: Chan<dual AfterFirst>) -> Unit {
+  match offer(ch) {
+    Done => close(ch),
+    More(t2) => {
+      send(ch, work(t2));
+      serve_after(ch)
     }
   }
 }

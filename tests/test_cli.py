@@ -130,6 +130,35 @@ class CliTests(unittest.TestCase):
             p2 = run_cli("check", str(src))
             self.assertEqual(p2.returncode, 0, msg=p2.stdout + p2.stderr)
 
+    def test_all_examples_check_together(self):
+        p = run_cli("check", str(ROOT / "05-示例"))
+        self.assertEqual(p.returncode, 0, msg=p.stdout + p.stderr)
+        self.assertIn("5 module", p.stdout.replace("modules", "module"))
+
+    def test_all_examples_test_together(self):
+        p = run_cli("test", str(ROOT / "05-示例"), "--json", "--cases", "10")
+        self.assertEqual(p.returncode, 0, msg=p.stdout + p.stderr)
+        events = cli_json_events(p.stdout)
+        cases = [e["payload"] for e in events if e["kind"] == "test_case"]
+        self.assertEqual(len(cases), 9)
+        self.assertTrue(all(c["status"] == "pass" for c in cases))
+        self.assertEqual(events[-1]["kind"], "test_done")
+
+    def test_build_all_examples_deterministic(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a"
+            b = Path(td) / "b"
+            p1 = run_cli("build", str(ROOT / "05-示例"), "--out", str(a))
+            p2 = run_cli("build", str(ROOT / "05-示例"), "--out", str(b))
+            self.assertEqual(p1.returncode, 0, msg=p1.stdout + p1.stderr)
+            self.assertEqual(p2.returncode, 0, msg=p2.stdout + p2.stderr)
+            fa = list(a.glob("*.json"))
+            fb = list(b.glob("*.json"))
+            self.assertEqual(len(fa), 1)
+            self.assertEqual(fa[0].read_bytes(), fb[0].read_bytes())
+            artifact = json.loads(fa[0].read_text(encoding="utf-8"))
+            self.assertEqual(len(artifact["modules"]), 5)
+
     def test_version_and_explain(self):
         p = run_cli("version", "--json")
         self.assertEqual(p.returncode, 0)

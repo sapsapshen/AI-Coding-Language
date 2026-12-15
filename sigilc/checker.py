@@ -30,7 +30,14 @@ from .typesys import (
     FLOAT_NAMES,
     PRIM_NAMES,
     ParamInfo,
+    SChoice,
+    SDual,
+    SEnd,
+    SRecv,
+    SRef,
+    SSend,
     TCap,
+    TChan,
     TCon,
     TFn,
     TPrim,
@@ -107,6 +114,7 @@ class Checker:
         self.return_type: Type = TPrim("Unit")
         self.in_spec = 0
         self.spec_ensure = False
+        self.handled_stack: list[set[str]] = []
         self.tests: list[tuple[ast.Module, ast.TestDecl]] = []
         self.properties: list[tuple[ast.Module, ast.PropertyDecl]] = []
 
@@ -206,7 +214,10 @@ class Checker:
                     kind = "linear_resource" if d.linear else "resource"
                     info = TypeInfo(d.name, m.name, list(d.params), kind, span=d.span)
                 else:
-                    kind = "variant" if isinstance(d.body, ast.VariantBody) else "record" if isinstance(d.body, ast.RecordBody) else "alias"
+                    kind = ("variant" if isinstance(d.body, ast.VariantBody)
+                            else "record" if isinstance(d.body, ast.RecordBody)
+                            else "session" if isinstance(d.body, ast.TySession)
+                            else "alias")
                     info = TypeInfo(d.name, m.name, list(d.params), kind, span=d.span)
                 self.g.types[d.name] = info
 
@@ -234,6 +245,8 @@ class Checker:
                     self.check_refinement_predicate(ft, m, generics)
                 info.fields = fields
                 info.kind = "linear_resource" if getattr(d, "linear", False) else ("resource" if isinstance(d, ast.ResourceDecl) else "record")
+            elif isinstance(d.body, ast.TySession):
+                info.session = self.build_session(d.body.steps, m, generics)
             elif isinstance(d.body, ast.VariantBody):
                 ctors: dict[str, CtorInfo] = {}
                 for c in d.body.ctors:
@@ -373,6 +386,12 @@ class Checker:
                 if te.args:
                     self.diag("E-TYP-0401", f"基础类型 {last} 不接受类型参数", te.span)
                 return TPrim(last)
+            if last == "Chan":
+                if len(te.args) != 1:
+                    self.diag("E-TYP-0401", "Chan 需要单一会话类型实参", te.span)
+                    return TChan(SEnd(), "end")
+                sess = self.resolve_session_type(te.args[0], m, generics)
+                return TChan(sess, self.session_key(sess))
             if last == "Cap":
                 if len(te.args) != 1 or not isinstance(te.args[0], ast.TyName):
                     self.diag("E-TYP-0401", "Cap 需要单一能力种类实参（Cap<K>）", te.span)
@@ -386,40 +405,40 @@ class Checker:
                         notes=[f"已知种类：{', '.join(sorted(self.g.caps))}"],
                     )
                 return TCap(kind)
+            info = self.g.types.get(last)
+            if info is not None:
+                if len(te.args) != len(info.params):
+                    self.diag(
+                        "E-TYP-0401",
+                        f"类型 {last} 需要 {len(info.params)} 个类型参数，实际 {len(te.args)}",
+                        te.span,
+                    )
+                args = tuple(self.resolve_type(a, m, generics, te.span) for a in te.args)
+                return TCon(last, args)
             if last in BUILTIN_ARITY:
                 exp = BUILTIN_ARITY[last]
                 if len(te.args) != exp:
                     self.diag("E-TYP-0401", f"{last} 需要 {exp} 个类型参数，实际 {len(te.args)}", te.span)
                 args = tuple(self.resolve_type(a, m, generics, te.span) for a in te.args)
                 return TCon(last, args)
-            info = self.g.types.get(last)
-            if not info:
-                suggestions = self.similar_names(last, self.g.types)
-                fixes = []
-                if suggestions:
-                    fixes.append(Fix(
-                        f"改为 {suggestions[0]}",
-                        "text", "high", "exact",
-                        self.file_requires(te.span),
-                        [TextEdit(te.span.file, te.span.start, te.span.end, suggestions[0])],
-                    ))
-                self.diag(
-                    "E-NAM-0301",
-                    f"未知类型 {last}",
-                    te.span,
-                    phase="resolve",
-                    fixes=fixes,
-                    rule="resolve/type",
-                )
-                return UNKNOWN
-            if len(te.args) != len(info.params):
-                self.diag(
-                    "E-TYP-0401",
-                    f"类型 {last} 需要 {len(info.params)} 个类型参数，实际 {len(te.args)}",
-                    te.span,
-                )
-            args = tuple(self.resolve_type(a, m, generics, te.span) for a in te.args)
-            return TCon(last, args)
+            suggestions = self.similar_names(last, self.g.types)
+            fixes = []
+            if suggestions:
+                fixes.append(Fix(
+                    f"改为 {suggestions[0]}",
+                    "text", "high", "exact",
+                    self.file_requires(te.span),
+                    [TextEdit(te.span.file, te.span.start, te.span.end, suggestions[0])],
+                ))
+            self.diag(
+                "E-NAM-0301",
+                f"未知类型 {last}",
+                te.span,
+                phase="resolve",
+                fixes=fixes,
+                rule="resolve/type",
+            )
+            return UNKNOWN
         if isinstance(te, ast.TyRef):
             return TRef(te.mutable, self.resolve_type(te.inner, m, generics, te.span))
         if isinstance(te, ast.TyRefine):
@@ -438,6 +457,90 @@ class Checker:
             self.diag("E-PAR-0201", "MVP 暂不支持会话类型（P3）", te.span)
             return UNKNOWN
         return UNKNOWN
+
+    def resolve_session_type(self, te: ast.TypeExpr, m: ast.Module, generics: set[str]):
+        if isinstance(te, ast.TySession):
+            return self.build_session(te.steps, m, generics)
+        if isinstance(te, ast.TyDual):
+            return SDual(SRef(te.path[-1]))
+        if isinstance(te, ast.TyName):
+            info = self.g.types.get(te.path[-1])
+            if info and info.kind == "session":
+                return SRef(te.path[-1])
+            self.diag("E-TYP-0401", f"{te.path[-1]} 不是会话类型", te.span)
+            return SEnd()
+        if isinstance(te, ast.TyHole):
+            self.diag("E-TYP-0450", "未填充会话类型空洞", te.span)
+            return SEnd()
+        self.diag("E-TYP-0401", "无效的会话类型", te.span)
+        return SEnd()
+
+    def build_session(self, steps: list[ast.SessionStep], m: ast.Module, generics: set[str]):
+        cont: Any = SEnd()
+        for step in reversed(steps):
+            if step.kind == "end":
+                cont = SEnd()
+            elif step.kind == "send":
+                cont = SSend(self.resolve_type(step.ty, m, generics, step.span), cont)
+            elif step.kind == "recv":
+                cont = SRecv(self.resolve_type(step.ty, m, generics, step.span), cont)
+            elif step.kind == "ref":
+                cont = SRef(step.path[-1] if step.path else "?")
+            elif step.kind in ("choose", "offer"):
+                branches = []
+                for b in step.branches or []:
+                    payload = tuple(self.resolve_type(t, m, generics, b.span) for t in b.payload)
+                    branches.append((b.label, payload, self.build_session(b.steps, m, generics)))
+                cont = SChoice(tuple(branches), offer=(step.kind == "offer"))
+        return cont
+
+    def session_key(self, s: Any) -> str:
+        if isinstance(s, SEnd):
+            return "end"
+        if isinstance(s, SSend):
+            return f"send({typ_to_str(s.payload)},{self.session_key(s.cont)})"
+        if isinstance(s, SRecv):
+            return f"recv({typ_to_str(s.payload)},{self.session_key(s.cont)})"
+        if isinstance(s, SChoice):
+            body = ",".join(
+                f"{label}({','.join(typ_to_str(t) for t in payload)})->{self.session_key(cont)}"
+                for label, payload, cont in s.branches
+            )
+            return f"{'offer' if s.offer else 'choose'}{{{body}}}"
+        if isinstance(s, SRef):
+            return f"ref({s.name})"
+        if isinstance(s, SDual):
+            return f"dual({self.session_key(s.inner)})"
+        return "?"
+
+    def session_view(self, s: Any) -> dict[str, Any]:
+        if isinstance(s, SRef):
+            info = self.g.types.get(s.name)
+            if info and info.kind == "session" and info.session is not None:
+                return self.session_view(info.session)
+            self.diag("E-TYP-0401", f"未知或非法的会话类型 {s.name}", self.current_span())
+            return {"kind": "end"}
+        if isinstance(s, SDual):
+            step = self.session_view(s.inner)
+            kind = step["kind"]
+            if kind == "send":
+                return {"kind": "recv", "payload": step["payload"], "cont": SDual(step["cont"])}
+            if kind == "recv":
+                return {"kind": "send", "payload": step["payload"], "cont": SDual(step["cont"])}
+            if kind == "choice":
+                branches = tuple((label, payload, SDual(cont)) for label, payload, cont in step["branches"])
+                return {"kind": "choice", "offer": not step["offer"], "branches": branches}
+            return {"kind": "end"}
+        if isinstance(s, SSend):
+            return {"kind": "send", "payload": s.payload, "cont": s.cont}
+        if isinstance(s, SRecv):
+            return {"kind": "recv", "payload": s.payload, "cont": s.cont}
+        if isinstance(s, SChoice):
+            return {"kind": "choice", "offer": s.offer, "branches": s.branches}
+        return {"kind": "end"}
+
+    def current_span(self) -> Span:
+        return self.current_fn.span if self.current_fn is not None else self.fallback_span()
 
     def check_refinement_predicate(self, ty: Type, m: ast.Module, generics: set[str]) -> None:
         if isinstance(ty, TRefine):
@@ -472,6 +575,7 @@ class Checker:
             return
         self.current_fn = d
         self.fn_effects = set(fn.effects)
+        self.handled_stack = []
         self.return_type = fn.ret
         self.enter_scope()
         for p in fn.params:
@@ -498,6 +602,7 @@ class Checker:
     def check_test(self, m: ast.Module, d: ast.TestDecl) -> None:
         self.current_fn = None
         self.fn_effects = set(self.g.effects)
+        self.handled_stack = []
         self.return_type = TPrim("Unit")
         self.enter_scope()
         if d.body:
@@ -509,6 +614,7 @@ class Checker:
     def check_property(self, m: ast.Module, d: ast.PropertyDecl) -> None:
         self.current_fn = None
         self.fn_effects = set(self.g.effects)
+        self.handled_stack = []
         self.return_type = TPrim("Unit")
         self.enter_scope()
         for p in d.params:
@@ -678,10 +784,14 @@ class Checker:
             self.scopes[-1][pat.name] = v
             return v
         if isinstance(pat, ast.PTuple):
-            # only `()` in MVP let-destructuring
             if len(pat.items) == 0:
                 return None
-            self.diag("E-PAR-0201", "MVP 不支持元组解构绑定", pat.span)
+            base = strip_refine(expected)
+            if isinstance(base, TCon) and base.name == "__tuple__" and len(base.args) == len(pat.items):
+                for sub, ty in zip(pat.items, base.args):
+                    self.bind_pattern(sub, ty, mutable)
+                return None
+            self.diag("E-PAR-0201", "元组解构需要匹配的元组类型", pat.span)
             return None
         if isinstance(pat, ast.PName) and len(pat.path) == 1:
             v = VarInfo(pat.path[0], expected, mutable, pat.span, scope=self.scope_level)
@@ -741,6 +851,12 @@ class Checker:
 
     def check_ctor_pattern(self, pat: ast.PCtor, expected: Type) -> None:
         base = strip_refine(expected)
+        if isinstance(base, TUnknown):
+            for sub in pat.args or []:
+                self.bind_pat_in_arm(sub, UNKNOWN)
+            for _, sub in pat.fields or []:
+                self.bind_pat_in_arm(sub, UNKNOWN)
+            return
         if not isinstance(base, TCon):
             self.diag("E-TYP-0401", f"在非变体类型 {typ_to_str(expected)} 上匹配构造子", pat.span)
             return
@@ -760,13 +876,21 @@ class Checker:
             if ci.payload_kind != "tuple":
                 self.diag("E-TYP-0401", f"构造子 {name} 不使用位置参数", pat.span)
                 return
-            if len(pat.args) != len(ci.payload_types):
+            payload_types = list(ci.payload_types)
+            if base.name == "Result" and len(base.args) >= 2:
+                if ci.name == "Ok":
+                    payload_types = [base.args[0]]
+                elif ci.name == "Err":
+                    payload_types = [base.args[1]]
+            elif base.name == "Option" and len(base.args) >= 1 and ci.name == "Some":
+                payload_types = [base.args[0]]
+            if len(pat.args) != len(payload_types):
                 self.diag(
                     "E-TYP-0401",
-                    f"构造子 {name} 需要 {len(ci.payload_types)} 个参数，实际 {len(pat.args)}",
+                    f"构造子 {name} 需要 {len(payload_types)} 个参数，实际 {len(pat.args)}",
                     pat.span,
                 )
-            for sub, ty in zip(pat.args, ci.payload_types):
+            for sub, ty in zip(pat.args, payload_types):
                 self.bind_pat_in_arm(sub, ty)
             return
         if pat.fields is not None:
@@ -948,6 +1072,27 @@ class Checker:
         if isinstance(expr, ast.ETuple):
             types = [self.check_expr(x) for x in expr.items]
             return TCon("__tuple__", tuple(types))
+        if isinstance(expr, ast.EScope):
+            self.check_block(expr.block, TPrim("Unit"))
+            return TPrim("Unit")
+        if isinstance(expr, ast.ESpawn):
+            t = self.check_expr(expr.expr)
+            return TCon("__task__", (t,))
+        if isinstance(expr, ast.EAwait):
+            t = strip_refine(self.check_expr(expr.expr))
+            if isinstance(t, TCon) and t.name == "__task__" and t.args:
+                return t.args[0]
+            if isinstance(t, TUnknown):
+                return UNKNOWN
+            self.diag("E-TYP-0401", "await 需要 Task<T>", expr.span)
+            return UNKNOWN
+        if isinstance(expr, ast.ECancel):
+            t = strip_refine(self.check_expr(expr.expr))
+            if not (isinstance(t, TCon) and t.name == "__task__") and not isinstance(t, TUnknown):
+                self.diag("E-TYP-0401", "cancel 需要 Task<T>", expr.span)
+            return TPrim("Unit")
+        if isinstance(expr, ast.EHandle):
+            return self.check_handle(expr, expected)
         if isinstance(expr, ast.EHole):
             self.diag(
                 "E-TYP-0450",
@@ -960,6 +1105,255 @@ class Checker:
             self.diag("E-PAR-0201", f"MVP 暂不支持 {expr.feature}", expr.span)
             return UNKNOWN
         self.diag("E-INT-9900", f"内部错误：未处理的表达式 {type(expr).__name__}", expr.span)
+        return UNKNOWN
+
+    def check_session_call(self, name: str, expr: ast.ECall) -> Type:
+        callee = expr.callee
+        assert isinstance(callee, ast.EVar)
+        if name == "chan_pair":
+            args = getattr(callee, "_type_args", None)
+            if not args:
+                self.diag("E-TYP-0401", "chan_pair 需要会话类型实参", expr.span)
+                return TCon("__tuple__", (UNKNOWN, UNKNOWN))
+            sess = self.resolve_session_type(args[0], self.current_module, set())
+            a = TChan(sess, self.session_key(sess))
+            d = SDual(sess)
+            b = TChan(d, self.session_key(d))
+            return TCon("__tuple__", (a, b))
+        if name == "connect":
+            args = getattr(callee, "_type_args", None)
+            if not args:
+                self.diag("E-TYP-0401", "connect 需要会话类型实参", expr.span)
+                return UNKNOWN
+            sess = self.resolve_session_type(args[0], self.current_module, set())
+            if "rpc" not in self.fn_effects and not any("rpc" in h for h in self.handled_stack):
+                self.missing_effect_diag("rpc", expr.callee.span)
+            if "Rpc" not in self.authority_kinds():
+                self.missing_cap_diag("Rpc", expr.callee.span)
+            if len(expr.args) != 1:
+                self.diag("E-TYP-0401", "connect 需要 1 个 peer 参数", expr.span)
+            elif expr.args:
+                self.check_expr(expr.args[0], TPrim("Str"))
+            return TChan(sess, self.session_key(sess))
+
+        if not expr.args:
+            self.diag("E-TYP-0401", f"{name} 需要通道参数", expr.span)
+            return UNKNOWN
+        chan_expr = expr.args[0]
+        var = self.session_channel_var(chan_expr)
+        if var is None:
+            for a in expr.args[1:]:
+                self.check_expr(a)
+            return UNKNOWN
+        ty = strip_refine(var.ty)
+        if isinstance(ty, TUnknown):
+            # After an offer branch merge the precise protocol state is unknown.
+            if name == "recv":
+                return UNKNOWN
+            return UNKNOWN if name == "offer" else TPrim("Unit")
+        if not isinstance(ty, TChan):
+            self.diag("E-TYP-0401", f"{name} 需要 Chan<S>，实际是 {typ_to_str(ty)}", chan_expr.span)
+            for a in expr.args[1:]:
+                self.check_expr(a)
+            return UNKNOWN
+        view = self.session_view(ty.session)
+        kind = view["kind"]
+        if name == "send":
+            if len(expr.args) != 2:
+                self.diag("E-TYP-0401", "send 需要通道和值", expr.span)
+                return TPrim("Unit")
+            if kind != "send":
+                self.diag("E-EFF-0503", f"会话状态不符：期望 {kind}，实际 send", expr.span)
+                return TPrim("Unit")
+            self.check_expr(expr.args[1], view["payload"])
+            var.ty = TChan(view["cont"], self.session_key(view["cont"]))
+            return TPrim("Unit")
+        if name == "recv":
+            if len(expr.args) != 1:
+                self.diag("E-TYP-0401", "recv 只需要通道", expr.span)
+            if kind != "recv":
+                self.diag("E-EFF-0503", f"会话状态不符：期望 {kind}，实际 recv", expr.span)
+                return UNKNOWN
+            var.ty = TChan(view["cont"], self.session_key(view["cont"]))
+            return view["payload"]
+        if name == "choose":
+            if len(expr.args) != 2:
+                self.diag("E-TYP-0401", "choose 需要通道和分支标签", expr.span)
+                return TPrim("Unit")
+            if kind != "choice" or view["offer"]:
+                self.diag("E-EFF-0503", "choose 与会话状态不符", expr.span)
+                return TPrim("Unit")
+            label, payload_exprs = self.choice_label(expr.args[1])
+            branch = next((b for b in view["branches"] if b[0] == label), None)
+            if branch is None:
+                self.diag("E-NAM-0301", f"协议没有分支 {label}", expr.args[1].span)
+                return TPrim("Unit")
+            _, payload_types, cont = branch
+            if len(payload_exprs) != len(payload_types):
+                self.diag("E-TYP-0401", f"分支 {label} 需要 {len(payload_types)} 个载荷", expr.span)
+            for arg, pt in zip(payload_exprs, payload_types):
+                got = self.check_expr(arg, pt)
+                if not base_compatible(got, pt, self.g):
+                    self.diag("E-TYP-0401", f"分支载荷期望 {typ_to_str(pt)}，实际 {typ_to_str(got)}", arg.span)
+            var.ty = TChan(cont, self.session_key(cont))
+            return TPrim("Unit")
+        if name == "offer":
+            if len(expr.args) != 1:
+                self.diag("E-TYP-0401", "offer 只需要通道", expr.span)
+            if kind != "choice" or not view["offer"]:
+                self.diag("E-EFF-0503", "offer 与会话状态不符", expr.span)
+                return UNKNOWN
+            # Branch-specific states are intentionally degraded to unknown after offer.
+            var.ty = UNKNOWN
+            return UNKNOWN
+        if name == "close":
+            if len(expr.args) != 1:
+                self.diag("E-TYP-0401", "close 只需要通道", expr.span)
+            if kind != "end":
+                self.diag("E-EFF-0503", f"会话状态不符：期望 end，实际 {kind}", expr.span)
+            var.moved = True
+            return TPrim("Unit")
+        return UNKNOWN
+
+    def session_channel_var(self, expr: ast.Expr) -> Optional[VarInfo]:
+        if not isinstance(expr, ast.EVar) or len(expr.path) != 1:
+            self.diag("E-NAM-0301", "通道操作的目标必须是局部通道变量", expr.span)
+            return None
+        var = self.lookup_var(expr.path[0])
+        if var is None:
+            self.diag("E-NAM-0301", f"未定义通道 {expr.path[0]}", expr.span)
+            return None
+        if var.moved:
+            self.diag("E-LIN-0701", f"通道 {expr.path[0]} 已被移动", expr.span)
+            return None
+        return var
+
+    def choice_label(self, expr: ast.Expr) -> tuple[str, list[ast.Expr]]:
+        if isinstance(expr, ast.EVar) and len(expr.path) == 1:
+            return expr.path[0], []
+        if isinstance(expr, ast.ECall) and isinstance(expr.callee, ast.EVar) and len(expr.callee.path) == 1:
+            return expr.callee.path[0], list(expr.args)
+        self.diag("E-PAR-0201", "choose 标签必须是 Label 或 Label(payload)", expr.span)
+        return "?", []
+
+    def check_handle(self, expr: ast.EHandle, expected: Optional[Type]) -> Type:
+        handled: set[str] = set()
+        op_entries: list[tuple[ast.HandleClause, str, EffectOpInfo]] = []
+        for cl in expr.clauses:
+            if len(cl.path) < 2:
+                self.diag("E-PAR-0201", "处理器子句必须写成 effect.op(...) ", cl.span)
+                continue
+            eff_name = cl.path[-2]
+            op_name = cl.path[-1]
+            eff = self.g.effects.get(eff_name)
+            if eff is None:
+                self.diag("E-NAM-0301", f"未知效果 {eff_name}", cl.span, phase="resolve")
+                continue
+            op = eff.ops.get(op_name)
+            if op is None:
+                self.diag("E-NAM-0301", f"效果 {eff_name} 没有操作 {op_name}", cl.span)
+                continue
+            handled.add(eff_name)
+            op_entries.append((cl, eff_name, op))
+
+        self.handled_stack.append(handled)
+        try:
+            body_ty = self.check_expr(expr.body)
+        finally:
+            self.handled_stack.pop()
+
+        # return clause determines handler result type
+        self.enter_scope()
+        self.scopes[-1][expr.return_name] = VarInfo(expr.return_name, body_ty, False, expr.return_body.span, scope=self.scope_level)
+        try:
+            result_ty = self.check_expr(expr.return_body, expected)
+        finally:
+            self.leave_scope(check_linear=False)
+
+        for cl, eff_name, op in op_entries:
+            self.enter_scope()
+            try:
+                if not cl.params or cl.params[-1] != "resume":
+                    self.diag(
+                        "E-EFF-0503",
+                        f"处理器子句 {eff_name}.{op.name} 的最后一个参数必须名为 resume",
+                        cl.span,
+                    )
+                op_params = cl.params[:-1] if cl.params else []
+                if len(op_params) != len(op.params):
+                    self.diag(
+                        "E-EFF-0503",
+                        f"处理器子句 {eff_name}.{op.name} 需要 {len(op.params)} 个操作参数，实际 {len(op_params)}",
+                        cl.span,
+                    )
+                for name, pinfo in zip(op_params, op.params):
+                    self.scopes[-1][name] = VarInfo(name, pinfo.type, False, cl.span, scope=self.scope_level)
+                if cl.params and cl.params[-1] == "resume":
+                    self.scopes[-1]["resume"] = VarInfo(
+                        "resume", TFn((op.ret,), result_ty), False, cl.span, scope=self.scope_level
+                    )
+                cty = self.check_expr(cl.body, result_ty)
+                if not base_compatible(cty, result_ty, self.g):
+                    self.diag(
+                        "E-TYP-0401",
+                        f"处理器子句返回 {typ_to_str(cty)}，期望 {typ_to_str(result_ty)}",
+                        cl.body.span,
+                    )
+            finally:
+                self.leave_scope(check_linear=False)
+
+        if expected is not None and not base_compatible(result_ty, expected, self.g):
+            self.diag(
+                "E-TYP-0401",
+                f"处理器结果类型 {typ_to_str(result_ty)} 与上下文 {typ_to_str(expected)} 不匹配",
+                expr.span,
+            )
+        return result_ty
+
+    def check_method_call(self, expr: ast.ECall) -> Type:
+        assert isinstance(expr.callee, ast.EField)
+        callee = expr.callee
+        base_ty = strip_refine(self.check_expr(callee.base))
+        name = callee.name
+
+        def check_arity(n: int) -> None:
+            if len(expr.args) != n:
+                self.diag("E-TYP-0401", f"方法 {name} 需要 {n} 个参数，实际 {len(expr.args)}", expr.span)
+
+        if isinstance(base_ty, TCon) and base_ty.name == "List":
+            elem = base_ty.args[0] if base_ty.args else UNKNOWN
+            if name == "len":
+                check_arity(0)
+                return TPrim("U64")
+            if name == "get":
+                check_arity(1)
+                if expr.args:
+                    idx_ty = self.check_expr(expr.args[0], TPrim("U64"))
+                    if not base_compatible(idx_ty, TPrim("U64"), self.g):
+                        self.diag("E-TYP-0401", "List.get 的索引必须是 U64", expr.args[0].span)
+                return TCon("Option", (elem,))
+            self.diag("E-NAM-0301", f"List 没有方法 {name}", expr.span)
+            return UNKNOWN
+        if isinstance(base_ty, TPrim) and base_ty.name in ("Str", "Bytes"):
+            if name == "len":
+                check_arity(0)
+                return TPrim("U64")
+            if name == "trim" and base_ty.name == "Str":
+                check_arity(0)
+                return TPrim("Str")
+            if name == "lower" and base_ty.name == "Str":
+                check_arity(0)
+                return TPrim("Str")
+            self.diag("E-NAM-0301", f"{base_ty.name} 没有方法 {name}", expr.span)
+            return UNKNOWN
+        self.diag(
+            "E-NAM-0301",
+            f"类型 {typ_to_str(base_ty)} 不支持方法 {name}",
+            expr.span,
+            notes=["当前 MVP 支持 List.len/get、Str/Bytes.len、Str.trim/lower"],
+        )
+        for a in expr.args:
+            self.check_expr(a)
         return UNKNOWN
 
     def check_lit(self, expr: ast.ELit, expected: Optional[Type]) -> Type:
@@ -1028,11 +1422,20 @@ class Checker:
 
     def check_call(self, expr: ast.ECall, expected: Optional[Type]) -> Type:
         callee = expr.callee
+        # Dyn::null()
+        if isinstance(callee, ast.EVar) and len(callee.path) >= 2 and callee.path[-2] == "Dyn" and callee.path[-1] == "null":
+            if expr.args:
+                self.diag("E-TYP-0401", "Dyn::null 不接受参数", expr.span)
+            return TPrim("Dyn")
         # effect operation written as E.op(...) parses to Field(Var(E), op)
         if isinstance(callee, ast.EField) and isinstance(callee.base, ast.EVar):
             eff_name = callee.base.path[-1]
             if eff_name in self.g.effects:
                 return self.check_effect_call(eff_name, callee.name, expr)
+        if isinstance(callee, ast.EVar) and len(callee.path) == 1 and callee.path[0] in {
+            "chan_pair", "connect", "send", "recv", "choose", "offer", "close"
+        }:
+            return self.check_session_call(callee.path[0], expr)
         if isinstance(callee, ast.EVar) and callee.path == ["old"]:
             if not self.in_spec or not self.spec_ensure:
                 self.diag(
@@ -1066,6 +1469,21 @@ class Checker:
             if ci is not None and len(callee.path) >= 2:
                 return self.check_user_ctor(ci, expr)
             name = last
+            if len(callee.path) == 1:
+                var = self.lookup_var(name)
+                if var is not None and isinstance(strip_refine(var.ty), TFn):
+                    fty = strip_refine(var.ty)
+                    if len(expr.args) != len(fty.params):
+                        self.diag(
+                            "E-TYP-0401",
+                            f"函数值 {name} 需要 {len(fty.params)} 个参数，实际 {len(expr.args)}",
+                            expr.span,
+                        )
+                    for arg, pt in zip(expr.args, fty.params):
+                        at = self.check_expr(arg, pt)
+                        if not base_compatible(at, pt, self.g):
+                            self.diag("E-TYP-0401", f"参数期望 {typ_to_str(pt)}，实际 {typ_to_str(at)}", arg.span)
+                    return fty.ret
             fn = self.g.fns.get(name)
             if fn is not None:
                 return self.check_user_fn_call(fn, expr, expected)
@@ -1085,15 +1503,7 @@ class Checker:
             )
             return UNKNOWN
         if isinstance(callee, ast.EField):
-            self.diag(
-                "E-NAM-0301",
-                "MVP 不支持方法调用（法式调用请写成普通函数）",
-                callee.span,
-                notes=["方法/接口派发计划于后续版本支持"],
-            )
-            for a in expr.args:
-                self.check_expr(a)
-            return UNKNOWN
+            return self.check_method_call(expr)
         self.diag("E-NAM-0301", "不支持的调用形式", callee.span)
         for a in expr.args:
             self.check_expr(a)
@@ -1117,9 +1527,16 @@ class Checker:
                     actual={"kind": "type", "type": typ_to_str(ty)},
                 )
         if fn.effects:
-            missing = sorted(set(fn.effects) - set(self.fn_effects))
+            handled = set().union(*self.handled_stack) if self.handled_stack else set()
+            missing = sorted(set(fn.effects) - set(self.fn_effects) - handled)
             if missing:
                 self.missing_effect_diag(missing[0], expr.span, source=f"调用 {fn.name} 需要效果 {', '.join(fn.effects)}")
+        if fn.name in ("decode", "decode_dyn", "restrict"):
+            return TCon("Result", (UNKNOWN, UNKNOWN))
+        if fn.name == "encode":
+            return TPrim("Bytes")
+        if fn.name == "schema_hash":
+            return TPrim("Str")
         return fn.ret
 
     def check_builtin_ctor(self, callee: ast.EVar, expr: ast.ECall, expected: Optional[Type]) -> Type:
@@ -1188,7 +1605,8 @@ class Checker:
                 expr.span,
                 notes=["契约/细化谓词必须纯"],
             )
-        if eff_name not in self.fn_effects:
+        handled = any(eff_name in h for h in self.handled_stack)
+        if eff_name not in self.fn_effects and not handled:
             self.missing_effect_diag(eff_name, expr.callee.span)
         for kind in eff.requires_caps:
             if kind not in self.authority_kinds():

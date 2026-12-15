@@ -97,6 +97,9 @@ def build_stdlib() -> GlobalEnv:
     _variant(g, "NetErr", "core::net", [("Timeout", [], None), ("Denied", [], None), ("Tls", [], None)])
     _variant(g, "LlmErr", "core::llm", [("Timeout", [], None), ("Denied", [], None), ("BadSchema", [], None)])
     _variant(g, "LogLevel", "core::log", [("Debug", [], None), ("Info", [], None), ("Warn", [], None), ("Error", [], None)])
+    _variant(g, "FsMode", "core::fs", [("ReadOnly", [], None), ("ReadWrite", [], None)])
+    _record(g, "Fs", "core::fs", {"roots": _con("List", _prim("Str")), "mode": _con("FsMode")})
+    _variant(g, "DecodeErr", "core::codec", [("Bad", [], None), ("Schema", [], None)])
     _record(g, "HttpReq", "core::net", {"method": _prim("Str"), "url": _prim("Str"), "body": _prim("Bytes")})
     _record(g, "HttpResp", "core::net", {"status": _prim("U16"), "body": _prim("Bytes")})
     _record(g, "LlmReq", "core::llm", {
@@ -167,4 +170,6 @@ def build_stdlib() -> GlobalEnv:
     g.fns["assert_eq"] = FnInfo("assert_eq", "core::test", [ParamInfo("a", UNKNOWN, None), ParamInfo("b", UNKNOWN, None)], unit, set(), [], [], None, True, True)  # type: ignore[arg-type]
     g.fns["assert"] = FnInfo("assert", "core::test", [ParamInfo("cond", _prim("Bool"), None)], unit, set(), [], [], None, True, True)  # type: ignore[arg-type]
     g.fns["len"] = FnInfo("len", "core::prelude", [ParamInfo("x", UNKNOWN, None)], _prim("U64"), set(), [], [], None, True, True)  # type: ignore[arg-type]
+    for bname, arity in [("encode", 1), ("decode", 1), ("decode_dyn", 1), ("schema_hash", 0), ("restrict", 2), ("test_env", 0)]:
+        g.fns[bname] = FnInfo(bname, "core::prelude", [ParamInfo(f"arg{i}", UNKNOWN, None) for i in range(arity)], UNKNOWN, set(), [], [], None, True, True)  # type: ignore[arg-type]
     return g

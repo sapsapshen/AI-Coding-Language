@@ -72,8 +72,30 @@ class TyTuple(TypeExpr):
 
 
 @dataclass
+class SessionBranch:
+    label: str
+    payload: list[TypeExpr]
+    steps: list["SessionStep"]
+    span: Span
+
+
+@dataclass
+class SessionStep:
+    kind: str  # send | recv | choose | offer | end | ref
+    ty: Optional[TypeExpr]
+    path: Optional[list[str]]
+    branches: Optional[list[SessionBranch]]
+    span: Span
+
+
+@dataclass
 class TySession(TypeExpr):
-    raw: str
+    steps: list[SessionStep]
+
+
+@dataclass
+class TyDual(TypeExpr):
+    path: list[str]
 
 
 # ---------------------------------------------------------------- expressions
@@ -177,6 +199,42 @@ class EBorrow(Expr):
 @dataclass
 class EHole(Expr):
     name: Optional[str] = None
+
+
+@dataclass
+class ESpawn(Expr):
+    expr: Expr
+
+
+@dataclass
+class EAwait(Expr):
+    expr: Expr
+
+
+@dataclass
+class ECancel(Expr):
+    expr: Expr
+
+
+@dataclass
+class EScope(Expr):
+    block: "Block"
+
+
+@dataclass
+class HandleClause:
+    path: list[str]
+    params: list[str]
+    body: Expr
+    span: Span
+
+
+@dataclass
+class EHandle(Expr):
+    body: Expr
+    return_name: str
+    return_body: Expr
+    clauses: list[HandleClause]
 
 
 @dataclass

@@ -1,8 +1,9 @@
 """Recursive-descent parser for the Sigil MVP profile.
 
-The grammar follows 03-语言规范/02-语法-EBNF.md. Constructs outside the MVP
-profile (sessions, handlers, interfaces, impls, FFI) raise a parse diagnostic
-with ``E-PAR-0201`` and a note pointing at the roadmap phase.
+The grammar follows 03-语言规范/02-语法-EBNF.md. The MVP profile includes
+effect handlers and local session/concurrency syntax; interfaces, impls, FFI,
+comptime and `for` still raise a parse diagnostic with ``E-PAR-0201`` and a
+roadmap note.
 """
 
 from __future__ import annotations
@@ -644,8 +645,16 @@ class Parser:
             if self.t.kind == "IDENT":
                 name = self.eat().value
             return ast.TyHole(self.span_from(start, self.tokens[self.i - 1]), name)
-        if self.at("session") or self.at("dual"):
-            self.unsupported("会话类型", tok, "P3")
+        if self.at("session"):
+            return self.parse_session_type()
+        if self.at("dual"):
+            start = self.eat()
+            paren = self.at("(")
+            if paren:
+                self.eat("(")
+            path = self.parse_path()
+            end = self.expect(")") if paren else self.tokens[self.i - 1]
+            return ast.TyDual(self.span_from(start, end), path)
         if self.t.kind == "IDENT":
             start = self.t
             path = self.parse_path()
@@ -664,6 +673,62 @@ class Parser:
                 self.expect(">")
             return ast.TyName(self.span_from(start, self.tokens[self.i - 1]), path, args)
         self.fail("E-PAR-0201", f"期望类型表达式，实际是 {tok.text!r}", tok)
+
+    def parse_session_type(self) -> ast.TySession:
+        start = self.expect("session")
+        self.expect("{")
+        steps = self.parse_session_steps(stop_comma=False)
+        end = self.expect("}")
+        return ast.TySession(self.span_from(start, end), steps)
+
+    def parse_session_steps(self, stop_comma: bool) -> list[ast.SessionStep]:
+        steps: list[ast.SessionStep] = []
+        while not self.at("}") and not (stop_comma and self.at(",")):
+            s = self.t
+            if self.at("send") or self.at("recv"):
+                kind = self.eat().text
+                ty = self.parse_type()
+                steps.append(ast.SessionStep(kind, ty, None, None, self.span_from(s, self.tokens[self.i - 1])))
+            elif self.at("end"):
+                self.eat()
+                steps.append(ast.SessionStep("end", None, None, None, self.tspan(s)))
+            elif self.at("choose") or self.at("offer"):
+                kind = self.eat().text
+                self.expect("{")
+                branches: list[ast.SessionBranch] = []
+                while not self.at("}"):
+                    bstart = self.t
+                    label = self.expect_ident("会话分支标签")
+                    payload: list[ast.TypeExpr] = []
+                    if self.at("("):
+                        self.eat()
+                        if not self.at(")"):
+                            while True:
+                                payload.append(self.parse_type())
+                                if self.at(","):
+                                    self.eat()
+                                    if self.at(")"):
+                                        break
+                                    continue
+                                break
+                        self.expect(")")
+                    self.expect(":")
+                    bsteps = self.parse_session_steps(stop_comma=True)
+                    branches.append(ast.SessionBranch(label.value, payload, bsteps, self.span_from(bstart, self.tokens[self.i - 1])))
+                    if self.at(","):
+                        self.eat()
+                bend = self.expect("}")
+                steps.append(ast.SessionStep(kind, None, None, branches, self.span_from(s, bend)))
+            elif self.t.kind == "IDENT":
+                path = self.parse_path()
+                steps.append(ast.SessionStep("ref", None, path, None, self.span_from(s, self.tokens[self.i - 1])))
+            else:
+                self.fail("E-PAR-0201", f"会话步骤非法：{self.t.text!r}", self.t)
+            if self.at(";"):
+                self.eat()
+                continue
+            break
+        return steps
 
     # ------------------------------------------------------------- statements
 
@@ -867,15 +932,20 @@ class Parser:
                 start_tok = self.t
                 self.eat()
                 args: list[ast.Expr] = []
-                if not self.at(")"):
-                    while True:
-                        args.append(self.parse_expr())
-                        if self.at(","):
-                            self.eat()
-                            if self.at(")"):
-                                break
-                            continue
-                        break
+                saved_no_record = self.no_record_literal
+                self.no_record_literal = 0
+                try:
+                    if not self.at(")"):
+                        while True:
+                            args.append(self.parse_expr())
+                            if self.at(","):
+                                self.eat()
+                                if self.at(")"):
+                                    break
+                                continue
+                            break
+                finally:
+                    self.no_record_literal = saved_no_record
                 end = self.expect(")")
                 expr = ast.ECall(self.span_from_node(expr, end), expr, args)
                 continue
@@ -902,7 +972,12 @@ class Parser:
             if self.at(")"):
                 end = self.eat()
                 return ast.ELit(self.span_from(start, end), None, "unit")
-            first = self.parse_expr()
+            saved_no_record = self.no_record_literal
+            self.no_record_literal = 0
+            try:
+                first = self.parse_expr()
+            finally:
+                self.no_record_literal = saved_no_record
             if self.at(","):
                 items = [first]
                 while self.at(","):
@@ -936,9 +1011,25 @@ class Parser:
         if self.at("match"):
             return self.parse_match()
         if self.at("handle"):
-            self.unsupported("handle/效果处理器", tok, "P2")
-        if self.at("scope") or self.at("spawn") or self.at("await") or self.at("cancel"):
-            self.unsupported(f"{tok.text} 并发原语", tok, "P3")
+            return self.parse_handle()
+        if self.at("scope"):
+            start = self.eat()
+            block = self.parse_block()
+            return ast.EScope(self.span_from(start, self.tokens[self.i - 1]), block)
+        if self.at("spawn"):
+            start = self.eat()
+            body = self.parse_expr()
+            return ast.ESpawn(self.span_from(start, self.tokens[self.i - 1]), body)
+        if self.at("await") or self.at("cancel"):
+            start = self.eat()
+            self.expect("(")
+            inner = self.parse_expr()
+            end = self.expect(")")
+            cls = ast.EAwait if start.text == "await" else ast.ECancel
+            return cls(self.span_from(start, end), inner)
+        if tok.kind == "KW" and tok.text in ("send", "recv", "choose", "offer") and self.peek().text == "(":
+            self.eat()
+            return ast.EVar(self.tspan(tok), [tok.text])
         if tok.kind == "IDENT":
             start = tok
             path = self.parse_path()
@@ -946,6 +1037,44 @@ class Parser:
                 return self.parse_record_literal(start, path)
             return ast.EVar(self.span_from(start, self.tokens[self.i - 1]), path)
         self.fail("E-PAR-0201", f"期望表达式，实际是 {tok.text!r}", tok)
+
+    def parse_handle(self) -> ast.Expr:
+        start = self.expect("handle")
+        body = self.parse_expr_no_record()
+        self.expect("with")
+        self.expect("{")
+        self.expect("return")
+        ret_name = self.expect_ident("处理器返回绑定名")
+        self.expect("=>")
+        ret_body = self.parse_expr()
+        if self.at(","):
+            self.eat()
+        clauses: list[ast.HandleClause] = []
+        while not self.at("}"):
+            c_start = self.t
+            path = self.parse_path()
+            self.expect(".")
+            op = self.expect_ident("效果操作名")
+            path = path + [op.value]
+            self.expect("(")
+            params: list[str] = []
+            if not self.at(")"):
+                while True:
+                    params.append(self.expect_ident("操作参数").value)
+                    if self.at(","):
+                        self.eat()
+                        if self.at(")"):
+                            break
+                        continue
+                    break
+            self.expect(")")
+            self.expect("=>")
+            c_body = self.parse_expr()
+            if self.at(","):
+                self.eat()
+            clauses.append(ast.HandleClause(path, params, c_body, self.span_from(c_start, self.tokens[self.i - 1])))
+        end = self.expect("}")
+        return ast.EHandle(self.span_from(start, end), body, ret_name.value, ret_body, clauses)
 
     def parse_record_literal(self, start: Token, path: list[str]) -> ast.ERecord:
         self.expect("{")

@@ -29,7 +29,7 @@ public type Digest = { date: Str, highlight: Str, sample: U64 }
 public type DigestErr = Llm(LlmErr) | BadInput(Str)
 
 /// 入口记录：只声明本任务需要的能力字段。
-public type Env = {
+public type PipelineEnv = {
   llm: Cap<Llm>,
   log: Cap<Log>,
 }
@@ -94,7 +94,7 @@ test "空列表返回 BadInput" {
 }
 
 test "LLM 失败被显式传播" {
-  let env: Env = test_env();
+  let env: PipelineEnv = test_env();
   let r = handle summarize(env.llm, "一条记录") with {
     return v => v,
     llm.complete(req, resume) => resume(Err(LlmErr::Timeout)),

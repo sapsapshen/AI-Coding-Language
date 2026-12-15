@@ -106,6 +106,19 @@ class CheckerTests(unittest.TestCase):
     def test_moved_capability_no_longer_authorizes(self):
         self.assertIn("E-CAP-0601", codes(FIX / "bad_authority_moved.sig"))
 
+    def test_examples_02_04_check_clean(self):
+        for rel in ("05-示例/02-能力沙箱工具调用.sig", "05-示例/04-可回放的数据管道.sig"):
+            d, _, _, _ = check_file(ROOT / rel)
+            self.assertFalse(d.has_errors(), msg=(rel, [(x.code, x.message) for x in d.diags]))
+
+    def test_handler_fixtures_check_clean(self):
+        for name in ("handler_resume.sig", "handler_abort.sig", "methods.sig"):
+            d, _, _, _ = check_file(FIX / name)
+            self.assertFalse(d.has_errors(), msg=(name, [(x.code, x.message) for x in d.diags]))
+
+    def test_session_protocol_wrong_order(self):
+        self.assertIn("E-EFF-0503", codes(FIX / "session_wrong_order.sig"))
+
     def test_effect_requires_are_checked(self):
         text = """module t
 use core::prelude

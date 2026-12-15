@@ -56,6 +56,45 @@ class TUnknown(Type):
     pass
 
 
+@dataclass(frozen=True)
+class TChan(Type):
+    session: Any
+    key: str
+
+
+@dataclass(frozen=True)
+class SEnd:
+    pass
+
+
+@dataclass(frozen=True)
+class SSend:
+    payload: Type
+    cont: Any
+
+
+@dataclass(frozen=True)
+class SRecv:
+    payload: Type
+    cont: Any
+
+
+@dataclass(frozen=True)
+class SChoice:
+    branches: tuple  # ((label, (payload_types...), cont), ...)
+    offer: bool
+
+
+@dataclass(frozen=True)
+class SRef:
+    name: str
+
+
+@dataclass(frozen=True)
+class SDual:
+    inner: Any
+
+
 UNKNOWN = TUnknown()
 
 
@@ -86,6 +125,7 @@ class TypeInfo:
     fields: dict[str, Type] = field(default_factory=dict)
     ctors: dict[str, "CtorInfo"] = field(default_factory=dict)
     alias: Optional[Type] = None
+    session: Any = None
     usage: Usage = Usage.COPY
     span: Optional[Span] = None
 
@@ -193,6 +233,8 @@ def usage_of(t: Type, g: GlobalEnv, seen: Optional[set[str]] = None) -> Usage:
         return Usage.COPY
     if isinstance(t, TRef):
         return Usage.AFFINE
+    if isinstance(t, TChan):
+        return Usage.LINEAR
     if isinstance(t, TCap):
         return Usage.AFFINE
     if isinstance(t, TFn):
@@ -204,7 +246,7 @@ def usage_of(t: Type, g: GlobalEnv, seen: Optional[set[str]] = None) -> Usage:
             return usage_of(t.args[0], g, seen) if t.args else Usage.COPY
         if t.name in ("Secret", "Chan"):
             return Usage.LINEAR
-        if t.name in ("Task", "Ptr", "Budget"):
+        if t.name in ("__task__", "Task", "Ptr", "Budget"):
             return Usage.AFFINE
         info = g.types.get(t.name)
         if info:
@@ -242,7 +284,11 @@ def typ_to_str(t: Type) -> str:
         return f"Cap<{t.kind}>"
     if isinstance(t, TRef):
         return ("&mut " if t.mutable else "&") + typ_to_str(t.inner)
+    if isinstance(t, TChan):
+        return "Chan"
     if isinstance(t, TCon):
+        if t.name == "__task__" and t.args:
+            return f"Task<{typ_to_str(t.args[0])}>"
         if t.args:
             return f"{t.name}<" + ", ".join(typ_to_str(a) for a in t.args) + ">"
         return t.name
@@ -267,6 +313,8 @@ def base_compatible(actual: Type, expected: Type, g: GlobalEnv) -> bool:
         return a.kind == e.kind  # type: ignore[union-attr]
     if isinstance(a, TRef):
         return a.mutable == e.mutable and base_compatible(a.inner, e.inner, g)  # type: ignore[union-attr]
+    if isinstance(a, TChan):
+        return isinstance(e, TChan) and a.key == e.key
     if isinstance(a, TCon):
         if a.name != e.name:  # type: ignore[union-attr]
             # Unit / tuple special cases are represented via TCon("__tuple__")

@@ -38,7 +38,7 @@ public type ToolErr =
 public type Email = { subject: Str, body: Str }
 
 /// 入口记录：字段名与清单授予的名称一一绑定（类型系统 §3.7）。
-public type Env = {
+public type ToolEnv = {
   fs: Cap<Fs>,
   llm: Cap<Llm>,
   net: Cap<Net>,
@@ -108,7 +108,7 @@ fn post_result(
 
 /// 入口：把清单授予的能力进一步收窄后再使用。
 /// 即使调用方给了更宽的 Fs 声明，这里也只以只读 + 收件箱目录运行。
-public fn triage_restricted(env: Env, path: Str) -> Result<Unit, ToolErr>
+public fn triage_restricted(env: ToolEnv, path: Str) -> Result<Unit, ToolErr>
   effects {fs, llm, net}
 {
   match restrict(env.fs, Fs { roots: ["/srv/inbox"], mode: FsMode::ReadOnly }) {
@@ -119,7 +119,7 @@ public fn triage_restricted(env: Env, path: Str) -> Result<Unit, ToolErr>
 
 // 测试：所有外部效果由处理器替代；不需要真实文件/网络/LLM。
 test "LLM 返回不可解码的结构时给出 BadData" {
-  let env: Env = test_env();
+  let env: ToolEnv = test_env();
   let r = handle triage(env.fs, env.llm, env.net, "/srv/inbox/0001.eml") with {
     return v => v,
     fs.read(path, resume) => resume(Ok(encode::<Email>(Email {
